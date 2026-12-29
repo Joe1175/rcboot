@@ -1,0 +1,81 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no, viewport-fit=cover">
+<title>RC-Boot</title>
+<style>
+:root{color-scheme:light dark;--wasser:#d8ebee;--tief:#0c3440;--feld:#fff;--boje:#e4572e}
+@media (prefers-color-scheme:dark){:root{color-scheme:dark;--wasser:#082630;--tief:#d8ebee;--feld:#12404d}}
+*{box-sizing:border-box;margin:0;user-select:none;-webkit-user-select:none}
+html,body{height:100%;overflow:hidden}
+body{background:var(--wasser);color:var(--tief);font:16px system-ui,sans-serif;display:flex;flex-direction:column;gap:12px;padding:12px max(16px,env(safe-area-inset-left)) 16px}
+header{display:flex;justify-content:space-between;align-items:center;gap:12px}
+button{font:inherit;font-weight:600;padding:12px 20px;border:0;border-radius:8px;background:var(--tief);color:var(--wasser)}
+main{flex:1;min-height:0;display:flex;justify-content:space-between;align-items:center;gap:16px}
+.feld{position:relative;background:var(--feld);border-radius:60px;touch-action:none}
+#gasFeld{width:120px;height:100%}
+#lenkFeld{width:min(55%,420px);height:120px}
+.knopf{position:absolute;left:50%;top:50%;width:96px;height:96px;margin:-48px;border-radius:50%;background:var(--boje);pointer-events:none}
+</style>
+</head>
+<body>
+<header><button id="verbinden">Verbinden</button><span id="status">Nicht verbunden</span><span id="werte">Gas 0, Lenkung 0</span></header>
+<main>
+  <div class="feld" id="gasFeld" aria-label="Gas"><div class="knopf"></div></div>
+  <div class="feld" id="lenkFeld" aria-label="Lenkung"><div class="knopf"></div></div>
+</main>
+<script>
+const SERVICE = '6e400001-b5a3-f393-e0a9-e50e24dcca9e';
+const STEUER = '6e400002-b5a3-f393-e0a9-e50e24dcca9e';
+let kanal = null, sendet = false, gas = 0, lenkung = 0;
+const $ = id => document.getElementById(id);
+
+function regler(feld, senkrecht, setzen) {
+  const knopf = feld.firstElementChild;
+  let finger = null;
+  function zeigen(w) {
+    const weg = ((senkrecht ? feld.clientHeight : feld.clientWidth) - 96) / 2;
+    knopf.style.transform = senkrecht ? `translateY(${-w * weg / 100}px)` : `translateX(${w * weg / 100}px)`;
+    setzen(w);
+    $('werte').textContent = `Gas ${gas}, Lenkung ${lenkung}`;
+  }
+  function bewegen(e) {
+    if (e.pointerId !== finger) return;
+    const r = feld.getBoundingClientRect();
+    let x = senkrecht ? (r.top + r.height / 2 - e.clientY) / ((r.height - 96) / 2)
+                      : (e.clientX - r.left - r.width / 2) / ((r.width - 96) / 2);
+    zeigen(Math.round(Math.max(-1, Math.min(1, x)) * 100));
+  }
+  function los(e) { if (e.pointerId === finger) { finger = null; zeigen(0); } }
+  feld.onpointerdown = e => { finger = e.pointerId; feld.setPointerCapture(finger); bewegen(e); };
+  feld.onpointermove = bewegen;
+  feld.onpointerup = feld.onpointercancel = feld.onlostpointercapture = los;
+  return () => { finger = null; zeigen(0); };
+}
+const stopGas = regler($('gasFeld'), true, w => gas = w);
+const stopLenkung = regler($('lenkFeld'), false, w => lenkung = w);
+document.addEventListener('visibilitychange', () => { if (document.hidden) { stopGas(); stopLenkung(); } });
+
+$('verbinden').onclick = async () => {
+  if (!navigator.bluetooth) { $('status').textContent = 'Bluetooth geht hier nicht: Chrome und https verwenden'; return; }
+  try {
+    const geraet = await navigator.bluetooth.requestDevice({ filters: [{ services: [SERVICE] }] });
+    geraet.ongattserverdisconnected = () => { kanal = null; $('status').textContent = 'Verbindung verloren'; };
+    $('status').textContent = 'Verbinde …';
+    const server = await geraet.gatt.connect();
+    kanal = await (await server.getPrimaryService(SERVICE)).getCharacteristic(STEUER);
+    $('status').textContent = 'Verbunden';
+  } catch (e) { $('status').textContent = 'Nicht verbunden: ' + e.message; }
+};
+
+setInterval(async () => {
+  if (!kanal || sendet || document.hidden) return;
+  sendet = true;
+  try { await kanal.writeValueWithoutResponse(new Int8Array([gas, lenkung])); }
+  catch (e) { $('status').textContent = 'Senden fehlgeschlagen'; }
+  sendet = false;
+}, 50);
+</script>
+</body>
+</html>
